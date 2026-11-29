@@ -10,8 +10,13 @@ durumlarında güvenli biçimde hata vermesini doğrulamak.
 
 - `network/server.py`
 - `network/client.py`
-- `docs/evidence/week-2/issue-k1/test_network_listener.py`
-- `docs/evidence/week-2/issue-k1/evidence.md`
+- `docs/evidence/week-2/issue-10/test_network_listener.py`
+- `docs/evidence/week-2/issue-10/evidence.md`
+
+## Ortam
+
+- İşletim sistemi: Microsoft Windows 11 Pro
+- Python sürümü: Python 3.15.2
 
 ## Çalıştırma Komutu
 
@@ -19,7 +24,7 @@ Depo kökünden PowerShell açıp çalıştırın:
 
 ```powershell
 python -m unittest discover `
-  -s docs/evidence/week-2/issue-k1 `
+  -s docs/evidence/week-2/issue-10 `
   -p "test_*.py" `
   -v
 ```
@@ -91,8 +96,14 @@ Terminal 2:
 
 ## Sınır Kontrolü
 
-- Yalnızca `network/`, `docs/evidence/week-2/issue-k1/` ve doğrudan
+- Yalnızca `network/`, `docs/evidence/week-2/issue-10/` ve doğrudan
   kullandığımız mevcut `contracts/models.py` sınırlarında çalışıldı.
 - Transfer, storage, UI veya lider klasörlerine değişiklik yapılmadı.
 - Gerçek dosya aktarımı yapılmadı; görev yalnızca dinleyici ve direkt socket
   bağlantısını kapsar.
+
+## Kişisel Not
+
+Oluşturduğum yerel ağdaki dinleyici ve istemci akışını en küçük kapsamda el ile doğrulamak,
+hedeflediğim PING/PONG davranışının bağlantı kurulmadan önce veya sonra
+nasıl çalıştığını net biçimde izlememi sağladı.

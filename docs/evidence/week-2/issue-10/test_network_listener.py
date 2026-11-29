@@ -3,10 +3,9 @@
 import socket
 import threading
 import unittest
-from unittest.mock import patch
+
 
 from contracts.models import ConnectionStatus
-from discovery.discovery import discover_devices
 from network.client import connect
 from network.server import accept_connection, create_listener
 
@@ -70,35 +69,6 @@ class NetworkListenerTests(unittest.TestCase):
         status = connect("127.0.0.1", port, timeout=1)
 
         self.assertEqual(ConnectionStatus.FAILED, status)
-
-    def test_discovery_finds_loopback_device_and_times_out_safely(self) -> None:
-        listener = create_listener("127.0.0.1", 0, timeout=1)
-        port = listener.getsockname()[1]
-
-        def accept_client() -> None:
-            connection, _ = accept_connection(listener, timeout=1)
-            connection.close()
-
-        server_thread = threading.Thread(target=accept_client)
-        server_thread.start()
-
-        try:
-            with patch("discovery.discovery._get_local_ip", return_value="127.0.0.1"):
-                devices = discover_devices(timeout=1, port=port)
-            server_thread.join(timeout=2)
-
-            self.assertFalse(server_thread.is_alive())
-            self.assertEqual(1, len(devices))
-            self.assertEqual("127.0.0.1", devices[0].ip_address)
-            self.assertTrue(devices[0].is_self)
-        finally:
-            listener.close()
-
-    def test_discovery_rejects_invalid_timeout_and_port(self) -> None:
-        with self.assertRaises(ValueError):
-            discover_devices(timeout=0)
-        with self.assertRaises(ValueError):
-            discover_devices(port=0)
 
 
 if __name__ == "__main__":
