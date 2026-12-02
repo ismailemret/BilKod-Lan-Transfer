@@ -1,17 +1,44 @@
 """BİLKOD LAN Transfer UI using in-memory device and offer fixtures."""
 
 import argparse
+from collections.abc import Callable
 from datetime import datetime
 import tkinter as tk
 from tkinter import ttk
 
-from contracts.models import DeviceInfo, TransferOffer
+from contracts.models import (
+    DeviceInfo,
+    TransferOffer,
+    TransferProgress,
+    TransferResult,
+    TransferStatus,
+)
 from fixtures.fake_devices import get_mock_devices
-from ui.offer_dialog import IncomingOfferDialog
+from ui.error_dialog import TransferErrorDialog
+from ui.error_messages import ErrorGuide, guide_for_result
+from ui.offer_dialog import IncomingOfferDialog, format_size
 from utils.logger import get_logger
 
 
 logger = get_logger(__name__)
+
+NO_VALUE = "-"
+RESULT_STATUS_TEXT = {
+    TransferStatus.COMPLETED: "Aktarım Tamamlandı",
+    TransferStatus.FAILED: "Aktarım Başarısız",
+    TransferStatus.CANCELLED: "Aktarım İptal Edildi",
+    TransferStatus.REJECTED: "Aktarım Reddedildi",
+}
+
+
+def format_speed(speed_bps: float) -> str:
+    """Format a bytes-per-second rate with the same units as file sizes."""
+    return f"{format_size(max(0, int(speed_bps)))}/s"
+
+
+def format_percentage(percentage: float) -> str:
+    """Format a whole, Turkish-style percentage clamped to %0-%100."""
+    return f"%{int(min(100.0, max(0.0, percentage)))}"
 
 
 class MainWindow(tk.Tk):
@@ -25,9 +52,13 @@ class MainWindow(tk.Tk):
         self.resizable(True, True)
         self._devices: dict[str, DeviceInfo] = {}
         self.selected_device: DeviceInfo | None = None
+        self.active_transfer: TransferOffer | None = None
+        self._cancel_transfer: Callable[[], None] | None = None
+        self.problem_dialog: TransferErrorDialog | None = None
 
-        self.columnconfigure(0, weight=2)
-        self.columnconfigure(1, weight=3)
+        # A uniform group keeps the 2:3 split fixed while progress texts change width.
+        self.columnconfigure(0, weight=2, uniform="panels")
+        self.columnconfigure(1, weight=3, uniform="panels")
         self.rowconfigure(0, weight=3)
         self.rowconfigure(1, weight=2)
 
@@ -80,16 +111,30 @@ class MainWindow(tk.Tk):
         ttk.Button(actions, text="Gönder", command=self.on_send_clicked).grid(
             row=0, column=0, padx=(0, 8)
         )
-        ttk.Button(actions, text="İptal", command=self.on_cancel_clicked).grid(
-            row=0, column=1
+        self.cancel_button = ttk.Button(
+            actions, text="İptal", command=self.on_cancel_clicked
         )
+        self.cancel_button.grid(row=0, column=1)
+        self.cancel_button.state(["disabled"])
 
+        self.transfer_file_label = ttk.Label(
+            panel, text=f"Dosya: {NO_VALUE}", wraplength=420
+        )
+        self.transfer_file_label.grid(row=3, column=0, sticky="w", pady=(0, 6))
         self.progress_bar = ttk.Progressbar(
             panel, orient="horizontal", mode="determinate", maximum=100, value=0
         )
-        self.progress_bar.grid(row=3, column=0, sticky="ew")
-        self.progress_label = ttk.Label(panel, text="%0")
-        self.progress_label.grid(row=4, column=0, sticky="e", pady=(6, 0))
+        self.progress_bar.grid(row=4, column=0, sticky="ew")
+
+        details = ttk.Frame(panel)
+        details.grid(row=5, column=0, sticky="ew", pady=(6, 0))
+        details.columnconfigure(2, weight=1)
+        self.transferred_label = ttk.Label(details, text=NO_VALUE)
+        self.transferred_label.grid(row=0, column=0, sticky="w")
+        self.speed_label = ttk.Label(details, text=f"Hız: {NO_VALUE}")
+        self.speed_label.grid(row=0, column=1, sticky="w", padx=(16, 0))
+        self.progress_label = ttk.Label(details, text="%0")
+        self.progress_label.grid(row=0, column=2, sticky="e")
 
     def _create_status_panel(self) -> None:
         panel = ttk.LabelFrame(self, text="Durum ve Log", padding=12)
@@ -170,21 +215,139 @@ class MainWindow(tk.Tk):
     def on_send_clicked(self) -> None:
         pass
 
+    def begin_transfer(
+        self, offer: TransferOffer, on_cancel: Callable[[], None] | None = None
+    ) -> None:
+        """Show a new transfer at %0; İptal is enabled only with a cancel callback.
+
+        This and the other transfer event handlers must run on the Tk thread.
+        """
+        self._close_problem_dialog()
+        self.active_transfer = offer
+        self._cancel_transfer = on_cancel
+        self.transfer_file_label.configure(text=f"Dosya: {offer.filename}")
+        self._show_progress(0, offer.file_size_bytes, 0.0, NO_VALUE)
+        self.cancel_button.state(["!disabled" if on_cancel else "disabled"])
+        self.status_text.set("Aktarım Sürüyor...")
+        self._append_log(
+            f"Aktarım başladı: {offer.filename} ({format_size(offer.file_size_bytes)})"
+        )
+
+    def on_transfer_progress(self, progress: TransferProgress) -> None:
+        """Show percentage, transferred size and speed of the active transfer."""
+        if not self._is_active_transfer(progress.transfer_id):
+            return
+        self._show_progress(
+            progress.transferred_bytes,
+            progress.total_bytes,
+            progress.percentage,
+            format_speed(progress.speed_bps),
+        )
+
+    def on_transfer_result(self, result: TransferResult) -> None:
+        """Show the final state; unsuccessful results also open a guidance dialog."""
+        offer = self.active_transfer
+        if offer is None or not self._is_active_transfer(result.transfer_id):
+            return
+        if result.status not in RESULT_STATUS_TEXT:
+            logger.warning("Sonuç olmayan aktarım durumu yok sayıldı: %s", result.status.value)
+            return
+        self.active_transfer = None
+        self._cancel_transfer = None
+        self.cancel_button.state(["disabled"])
+        self.speed_label.configure(text=f"Hız: {NO_VALUE}")
+        status = RESULT_STATUS_TEXT[result.status]
+
+        guide = guide_for_result(result)
+        if guide is None:
+            total = offer.file_size_bytes
+            self._show_progress(total, total, 100.0, NO_VALUE)
+            self.status_text.set(status)
+            saved_to = f" -> {result.file_path}" if result.file_path else ""
+            self._append_log(f"Aktarım tamamlandı: {offer.filename}{saved_to}")
+            return
+
+        if result.status is TransferStatus.FAILED:
+            status = f"{status}: {guide.title}"
+            detail = result.error_message or "ayrıntı yok"
+            self._append_log(f"{status} | teknik ayrıntı: {detail}")
+        else:
+            self._append_log(f"{status}: {offer.filename}")
+        self.status_text.set(status)
+        self.show_transfer_problem(guide)
+
+    def show_transfer_problem(self, guide: ErrorGuide) -> None:
+        """Open the cause-and-solution dialog without blocking the caller."""
+        self._close_problem_dialog()
+        self.problem_dialog = TransferErrorDialog(self, guide)
+
     def on_cancel_clicked(self) -> None:
-        pass
+        offer = self.active_transfer
+        if offer is None or self._cancel_transfer is None:
+            self._append_log("İptal edilecek aktif aktarım yok")
+            return
+        self.cancel_button.state(["disabled"])
+        self.status_text.set("İptal Ediliyor...")
+        self._append_log(f"İptal istendi: {offer.filename}")
+        self._cancel_transfer()
+
+    def _is_active_transfer(self, transfer_id: str) -> bool:
+        active = self.active_transfer
+        if active is not None and active.transfer_id == transfer_id:
+            return True
+        logger.warning("Aktif olmayan aktarımın olayı yok sayıldı: %s", transfer_id)
+        return False
+
+    def _show_progress(
+        self, transferred_bytes: int, total_bytes: int, percentage: float, speed_text: str
+    ) -> None:
+        value = min(100.0, max(0.0, percentage))
+        self.progress_bar.configure(value=value)
+        self.progress_label.configure(text=format_percentage(value))
+        self.transferred_label.configure(
+            text=f"{format_size(transferred_bytes)} / {format_size(total_bytes)}"
+        )
+        self.speed_label.configure(text=f"Hız: {speed_text}")
+
+    def _close_problem_dialog(self) -> None:
+        dialog = self.problem_dialog
+        if dialog is not None and dialog.winfo_exists():
+            dialog.destroy()
+        self.problem_dialog = None
 
 
 if __name__ == "__main__":
+    from fixtures.fake_transfers import MOCK_OFFER
+    from ui.fake_transfer import SCENARIOS, FakeTransfer
+
     parser = argparse.ArgumentParser(description="BİLKOD LAN Transfer")
-    parser.add_argument("--demo-offer", action="store_true", help="Sahte gelen teklifi göster")
+    demo = parser.add_mutually_exclusive_group()
+    demo.add_argument("--demo-offer", action="store_true", help="Sahte gelen teklifi göster")
+    demo.add_argument(
+        "--demo-transfer",
+        choices=tuple(SCENARIOS),
+        help="Sahte aktarım senaryosunu çalıştır; aktarım sürerken İptal kullanılabilir",
+    )
     args = parser.parse_args()
     window = MainWindow()
     if args.demo_offer:
-        from fixtures.fake_transfers import MOCK_OFFER
-
         sender = next(
             (device for device in get_mock_devices() if device.device_id == MOCK_OFFER.sender_id),
             None,
         )
         window.after(500, lambda: window.on_incoming_offer(MOCK_OFFER, sender))
+    elif args.demo_transfer:
+        demo_transfer = FakeTransfer(
+            window,
+            MOCK_OFFER,
+            args.demo_transfer,
+            on_progress=window.on_transfer_progress,
+            on_result=window.on_transfer_result,
+        )
+
+        def start_demo_transfer() -> None:
+            window.begin_transfer(MOCK_OFFER, on_cancel=demo_transfer.cancel)
+            demo_transfer.start()
+
+        window.after(500, start_demo_transfer)
     window.mainloop()
