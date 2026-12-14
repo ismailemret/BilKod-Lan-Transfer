@@ -47,7 +47,7 @@ test_matching_hash_promotes_part_to_final_file ... ok
 test_untrusted_filename_is_rejected ... ok
 test_untrusted_filename_removes_existing_partial_file ... ok
 
-Ran 6 tests in 0.082s
+Ran 6 tests in 0.083s
 
 OK
 ```

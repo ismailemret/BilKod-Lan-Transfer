@@ -28,7 +28,7 @@ class IntegrityCleanupTests(unittest.TestCase):
                 root, "received.bin", part_path, expected_hash
             )
 
-            self.assertEqual(final_path, root / "received.bin")
+            self.assertEqual(final_path, (root / "received.bin").resolve())
             self.assertEqual(final_path.read_bytes(), payload)
             self.assertFalse(part_path.exists())
 
